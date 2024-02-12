@@ -3,7 +3,7 @@
 <html>
 	<head>
 		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-		<title>Go Coverage Report</title>
+		<title>lkdr-api: Go Coverage Report</title>
 		<style>
 			body {
 				background: black;
@@ -55,26 +55,810 @@
 			<div id="nav">
 				<select id="files">
 				
+				<option value="file0">github.com/jfk9w-go/lkdr-api/authorizer.go (0.0%)</option>
+				
+				<option value="file1">github.com/jfk9w-go/lkdr-api/client.go (0.0%)</option>
+				
+				<option value="file2">github.com/jfk9w-go/lkdr-api/dto.go (0.0%)</option>
+				
+				<option value="file3">github.com/jfk9w-go/lkdr-api/example/main.go (0.0%)</option>
+				
 				</select>
 			</div>
 			<div id="legend">
 				<span>not tracked</span>
 			
-				<span class="cov0">no coverage</span>
-				<span class="cov1">low coverage</span>
-				<span class="cov2">*</span>
-				<span class="cov3">*</span>
-				<span class="cov4">*</span>
-				<span class="cov5">*</span>
-				<span class="cov6">*</span>
-				<span class="cov7">*</span>
-				<span class="cov8">*</span>
-				<span class="cov9">*</span>
-				<span class="cov10">high coverage</span>
+				<span class="cov0">not covered</span>
+				<span class="cov8">covered</span>
 			
 			</div>
 		</div>
 		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">package lkdr
+
+import "context"
+
+type Authorizer interface {
+        GetCaptchaToken(ctx context.Context, userAgent, siteKey, pageURL string) (string, error)
+        GetConfirmationCode(ctx context.Context, phone string) (string, error)
+}
+
+type authorizerKey struct{}
+
+func WithAuthorizer(ctx context.Context, authorizer Authorizer) context.Context <span class="cov0" title="0">{
+        return context.WithValue(ctx, authorizerKey{}, authorizer)
+}</span>
+
+func getAuthorizer(ctx context.Context) Authorizer <span class="cov0" title="0">{
+        authorizer, _ := ctx.Value(authorizerKey{}).(Authorizer)
+        return authorizer
+}</span>
+</pre>
+		
+		<pre class="file" id="file1" style="display: none">package lkdr
+
+import (
+        "bytes"
+        "context"
+        "encoding/json"
+        "net/http"
+        "time"
+
+        "github.com/AlekSi/pointer"
+        "github.com/jfk9w-go/based"
+        "github.com/pkg/errors"
+)
+
+const (
+        baseURL           = "https://mco.nalog.ru/api"
+        expireTokenOffset = 5 * time.Minute
+        captchaSiteKey    = "hfU4TD7fJUI7XcP5qRphKWgnIR5t9gXAxTRqdQJk"
+        captchaPageURL    = "https://lkdr.nalog.ru/login"
+)
+
+type TokenStorage interface {
+        LoadTokens(ctx context.Context, phone string) (*Tokens, error)
+        UpdateTokens(ctx context.Context, phone string, tokens *Tokens) error
+}
+
+type ClientParams struct {
+        Phone        string       `validate:"required"`
+        Clock        based.Clock  `validate:"required"`
+        DeviceID     string       `validate:"required"`
+        UserAgent    string       `validate:"required"`
+        TokenStorage TokenStorage `validate:"required"`
+
+        Transport http.RoundTripper
+}
+
+func NewClient(params ClientParams) (*Client, error) <span class="cov0" title="0">{
+        if err := based.Validate(params); err != nil </span><span class="cov0" title="0">{
+                return nil, err
+        }</span>
+
+        <span class="cov0" title="0">return &amp;Client{
+                clock: params.Clock,
+                phone: params.Phone,
+                deviceInfo: deviceInfo{
+                        SourceType:     "WEB",
+                        SourceDeviceId: params.DeviceID,
+                        MetaDetails: metaDetails{
+                                UserAgent: params.UserAgent,
+                        },
+                        AppVersion: "1.0.0",
+                },
+                httpClient: &amp;http.Client{
+                        Transport: params.Transport,
+                },
+                token: based.NewWriteThroughCached[string, *Tokens](
+                        based.WriteThroughCacheStorageFunc[string, *Tokens]{
+                                LoadFn:   params.TokenStorage.LoadTokens,
+                                UpdateFn: params.TokenStorage.UpdateTokens,
+                        },
+                        params.Phone,
+                ),
+                mu: based.Semaphore(params.Clock, 20, time.Minute),
+        }, nil</span>
+}
+
+type Client struct {
+        clock      based.Clock
+        phone      string
+        deviceInfo deviceInfo
+        httpClient *http.Client
+        token      *based.WriteThroughCached[*Tokens]
+        mu         based.Locker
+}
+
+func (c *Client) Receipt(ctx context.Context, in *ReceiptIn) (*ReceiptOut, error) <span class="cov0" title="0">{
+        return execute[ReceiptOut](ctx, c, in)
+}</span>
+
+func (c *Client) FiscalData(ctx context.Context, in *FiscalDataIn) (*FiscalDataOut, error) <span class="cov0" title="0">{
+        return execute[FiscalDataOut](ctx, c, in)
+}</span>
+
+func (c *Client) ensureToken(ctx context.Context) (string, error) <span class="cov0" title="0">{
+        tokens, err := c.token.Get(ctx)
+        if err != nil </span><span class="cov0" title="0">{
+                return "", errors.Wrap(err, "load token")
+        }</span>
+
+        <span class="cov0" title="0">now := c.clock.Now()
+        updateToken := true
+        if tokens == nil || tokens.RefreshTokenExpiresIn != nil &amp;&amp;
+                pointer.Get[DateTimeTZ](tokens.RefreshTokenExpiresIn).Time().Before(now.Add(expireTokenOffset)) </span><span class="cov0" title="0">{
+                tokens, err = c.authorize(ctx)
+                if err != nil </span><span class="cov0" title="0">{
+                        return "", errors.Wrap(err, "authorize")
+                }</span>
+        } else<span class="cov0" title="0"> if tokens.TokenExpireIn.Time().Before(now.Add(expireTokenOffset)) </span><span class="cov0" title="0">{
+                tokens, err = c.refreshToken(ctx, tokens.RefreshToken)
+                if err != nil </span><span class="cov0" title="0">{
+                        return "", errors.Wrap(err, "refresh token")
+                }</span>
+        } else<span class="cov0" title="0"> {
+                updateToken = false
+        }</span>
+
+        <span class="cov0" title="0">if updateToken </span><span class="cov0" title="0">{
+                if err := c.token.Update(ctx, tokens); err != nil </span><span class="cov0" title="0">{
+                        return "", errors.Wrap(err, "update token")
+                }</span>
+        }
+
+        <span class="cov0" title="0">return tokens.Token, nil</span>
+}
+
+func (c *Client) authorize(ctx context.Context) (*Tokens, error) <span class="cov0" title="0">{
+        authorizer := getAuthorizer(ctx)
+        if authorizer == nil </span><span class="cov0" title="0">{
+                return nil, errors.New("authorizer is required, but not set")
+        }</span>
+
+        <span class="cov0" title="0">captchaToken, err := authorizer.GetCaptchaToken(ctx, c.deviceInfo.MetaDetails.UserAgent, captchaSiteKey, captchaPageURL)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "get captcha token")
+        }</span>
+
+        <span class="cov0" title="0">startIn := &amp;startIn{
+                DeviceInfo:   c.deviceInfo,
+                Phone:        c.phone,
+                CaptchaToken: captchaToken,
+        }
+
+        startOut, err := execute[startOut](ctx, c, startIn)
+        if err != nil </span><span class="cov0" title="0">{
+                var clientErr Error
+                if !errors.As(err, &amp;clientErr) || clientErr.Code != SmsVerificationNotExpired </span><span class="cov0" title="0">{
+                        return nil, errors.Wrap(err, "start sms challenge")
+                }</span>
+        }
+
+        <span class="cov0" title="0">code, err := authorizer.GetConfirmationCode(ctx, c.phone)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "get confirmation code")
+        }</span>
+
+        <span class="cov0" title="0">verifyIn := &amp;verifyIn{
+                DeviceInfo:     c.deviceInfo,
+                Phone:          c.phone,
+                ChallengeToken: startOut.ChallengeToken,
+                Code:           code,
+        }
+
+        tokens, err := execute[Tokens](ctx, c, verifyIn)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "verify code")
+        }</span>
+
+        <span class="cov0" title="0">return tokens, nil</span>
+}
+
+func (c *Client) refreshToken(ctx context.Context, refreshToken string) (*Tokens, error) <span class="cov0" title="0">{
+        in := &amp;tokenIn{
+                DeviceInfo:   c.deviceInfo,
+                RefreshToken: refreshToken,
+        }
+
+        return execute[Tokens](ctx, c, in)
+}</span>
+
+func execute[R any](ctx context.Context, c *Client, in exchange[R]) (*R, error) <span class="cov0" title="0">{
+        var token string
+        if in.auth() </span><span class="cov0" title="0">{
+                var (
+                        cancel context.CancelFunc
+                        err    error
+                )
+
+                ctx, cancel = c.mu.Lock(ctx)
+                defer cancel()
+                if err := ctx.Err(); err != nil </span><span class="cov0" title="0">{
+                        return nil, err
+                }</span>
+
+                <span class="cov0" title="0">token, err = c.ensureToken(ctx)
+                if err != nil </span><span class="cov0" title="0">{
+                        return nil, err
+                }</span>
+        }
+
+        <span class="cov0" title="0">reqBody, err := json.Marshal(in)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "marshal json body")
+        }</span>
+
+        <span class="cov0" title="0">httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+in.path(), bytes.NewReader(reqBody))
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "create request")
+        }</span>
+
+        <span class="cov0" title="0">httpReq.Header.Set("Content-Type", "application/json;charset=UTF-8")
+        if token != "" </span><span class="cov0" title="0">{
+                httpReq.Header.Set("Authorization", "Bearer "+token)
+        }</span>
+
+        <span class="cov0" title="0">httpResp, err := c.httpClient.Do(httpReq)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "execute request")
+        }</span>
+
+        <span class="cov0" title="0">if httpResp.Body == nil </span><span class="cov0" title="0">{
+                return nil, errors.New(httpResp.Status)
+        }</span>
+
+        <span class="cov0" title="0">defer httpResp.Body.Close()
+
+        if httpResp.StatusCode != http.StatusOK </span><span class="cov0" title="0">{
+                var clientErr Error
+                if err := json.NewDecoder(httpResp.Body).Decode(&amp;clientErr); err == nil </span><span class="cov0" title="0">{
+                        return nil, clientErr
+                }</span>
+
+                <span class="cov0" title="0">return nil, errors.New(httpResp.Status)</span>
+        }
+
+        <span class="cov0" title="0">var out R
+        if err := json.NewDecoder(httpResp.Body).Decode(&amp;out); err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "decode response body")
+        }</span>
+
+        <span class="cov0" title="0">return &amp;out, nil</span>
+}
+</pre>
+		
+		<pre class="file" id="file2" style="display: none">package lkdr
+
+import (
+        "context"
+        "encoding/json"
+        "strings"
+        "time"
+
+        "github.com/jfk9w-go/based"
+        "github.com/pkg/errors"
+)
+
+var dateTimeLocation = based.LazyFuncRef[*time.Location](
+        func(ctx context.Context) (*time.Location, error) <span class="cov0" title="0">{
+                return time.LoadLocation("Europe/Moscow")
+        }</span>,
+)
+
+type DateTime time.Time
+
+const dateTimeLayout = "2006-01-02T15:04:05"
+
+func (dt DateTime) Time() time.Time <span class="cov0" title="0">{
+        return time.Time(dt)
+}</span>
+
+func (dt DateTime) MarshalJSON() ([]byte, error) <span class="cov0" title="0">{
+        location, err := dateTimeLocation.Get(context.Background())
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "load location")
+        }</span>
+
+        <span class="cov0" title="0">str := dt.Time().In(location).Format(dateTimeLayout)
+        return json.Marshal(str)</span>
+}
+
+func (dt *DateTime) UnmarshalJSON(data []byte) error <span class="cov0" title="0">{
+        var str string
+        if err := json.Unmarshal(data, &amp;str); err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">location, err := dateTimeLocation.Get(context.Background())
+        if err != nil </span><span class="cov0" title="0">{
+                return errors.Wrap(err, "load location")
+        }</span>
+
+        <span class="cov0" title="0">value, err := time.ParseInLocation(dateTimeLayout, str, location)
+        if err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">*dt = DateTime(value)
+        return nil</span>
+}
+
+type Date time.Time
+
+const dateLayout = "2006-01-02"
+
+func (d Date) Time() time.Time <span class="cov0" title="0">{
+        return time.Time(d)
+}</span>
+
+func (d Date) MarshalJSON() ([]byte, error) <span class="cov0" title="0">{
+        location, err := dateTimeLocation.Get(context.Background())
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "load location")
+        }</span>
+
+        <span class="cov0" title="0">str := d.Time().In(location).Format(dateLayout)
+        return json.Marshal(str)</span>
+}
+
+func (d *Date) UnmarshalJSON(data []byte) error <span class="cov0" title="0">{
+        var str string
+        if err := json.Unmarshal(data, &amp;str); err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">location, err := dateTimeLocation.Get(context.Background())
+        if err != nil </span><span class="cov0" title="0">{
+                return errors.Wrap(err, "load location")
+        }</span>
+
+        <span class="cov0" title="0">value, err := time.ParseInLocation(dateLayout, str, location)
+        if err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">*d = Date(value)
+        return nil</span>
+}
+
+type DateTimeTZ time.Time
+
+func (dt DateTimeTZ) Time() time.Time <span class="cov0" title="0">{
+        return time.Time(dt)
+}</span>
+
+const dateTimeTZLayout = "2006-01-02T15:04:05.999Z"
+
+func (dt DateTimeTZ) MarshalJSON() ([]byte, error) <span class="cov0" title="0">{
+        str := dt.Time().Format(dateTimeTZLayout)
+        return json.Marshal(str)
+}</span>
+
+func (dt *DateTimeTZ) UnmarshalJSON(data []byte) error <span class="cov0" title="0">{
+        var str string
+        if err := json.Unmarshal(data, &amp;str); err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">value, err := time.Parse(dateTimeTZLayout, str)
+        if err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">*dt = DateTimeTZ(value)
+        return nil</span>
+}
+
+type DateTimeMilliOffset time.Time
+
+const dateTimeMilliOffsetLayout = "2006-01-02T15:04:05.999999-07:00"
+
+func (dt DateTimeMilliOffset) Time() time.Time <span class="cov0" title="0">{
+        return time.Time(dt)
+}</span>
+
+func (dt DateTimeMilliOffset) MarshalJSON() ([]byte, error) <span class="cov0" title="0">{
+        location, err := dateTimeLocation.Get(context.Background())
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "load location")
+        }</span>
+
+        <span class="cov0" title="0">str := dt.Time().In(location).Format(dateTimeMilliOffsetLayout)
+        return json.Marshal(str)</span>
+}
+
+func (dt *DateTimeMilliOffset) UnmarshalJSON(data []byte) error <span class="cov0" title="0">{
+        var str string
+        if err := json.Unmarshal(data, &amp;str); err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">value, err := time.Parse(dateTimeMilliOffsetLayout, str)
+        if err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">*dt = DateTimeMilliOffset(value)
+        return nil</span>
+}
+
+type ErrorCode string
+
+const (
+        SmsVerificationNotExpired ErrorCode = "registration.sms.verification.not.expired"
+        BlockedCaptcha            ErrorCode = "blocked.captcha"
+)
+
+type Error struct {
+        Code    ErrorCode `json:"code"`
+        Message string    `json:"message"`
+}
+
+func (e Error) Error() string <span class="cov0" title="0">{
+        var b strings.Builder
+        if e.Code != "" </span><span class="cov0" title="0">{
+                b.WriteString(string(e.Code))
+                if e.Message != "" </span><span class="cov0" title="0">{
+                        b.WriteString(" (" + e.Message + ")")
+                }</span>
+        } else<span class="cov0" title="0"> if e.Message != "" </span><span class="cov0" title="0">{
+                b.WriteString(e.Message)
+        }</span>
+
+        <span class="cov0" title="0">return b.String()</span>
+}
+
+type metaDetails struct {
+        UserAgent string `json:"userAgent"`
+}
+
+type deviceInfo struct {
+        AppVersion     string      `json:"appVersion" validate:"required"`
+        MetaDetails    metaDetails `json:"metaDetails"`
+        SourceDeviceId string      `json:"sourceDeviceId" validate:"required"`
+        SourceType     string      `json:"sourceType" validate:"required"`
+}
+
+type exchange[R any] interface {
+        auth() bool
+        path() string
+        out() R
+}
+
+type startIn struct {
+        DeviceInfo   deviceInfo `json:"deviceInfo" validate:"required"`
+        Phone        string     `json:"phone" validate:"required"`
+        CaptchaToken string     `json:"captchaToken" validate:"required"`
+}
+
+func (in startIn) auth() bool        <span class="cov0" title="0">{ return false }</span>
+func (in startIn) path() string      <span class="cov0" title="0">{ return "/v2/auth/challenge/sms/start" }</span>
+func (in startIn) out() (_ startOut) <span class="cov0" title="0">{ return }</span>
+
+type startOut struct {
+        ChallengeToken             string              `json:"challengeToken"`
+        ChallengeTokenExpiresIn    DateTimeMilliOffset `json:"challengeTokenExpiresIn"`
+        ChallengeTokenExpiresInSec int                 `json:"challengeTokenExpiresInSec"`
+}
+
+type verifyIn struct {
+        DeviceInfo     deviceInfo `json:"deviceInfo"`
+        Phone          string     `json:"phone" validate:"required"`
+        ChallengeToken string     `json:"challengeToken" validate:"required"`
+        Code           string     `json:"code" validate:"required"`
+}
+
+func (in verifyIn) auth() bool      <span class="cov0" title="0">{ return false }</span>
+func (in verifyIn) path() string    <span class="cov0" title="0">{ return "/v1/auth/challenge/sms/verify" }</span>
+func (in verifyIn) out() (_ Tokens) <span class="cov0" title="0">{ return }</span>
+
+type tokenIn struct {
+        DeviceInfo   deviceInfo `json:"deviceInfo"`
+        RefreshToken string     `json:"refreshToken" validate:"required"`
+}
+
+func (in tokenIn) auth() bool      <span class="cov0" title="0">{ return false }</span>
+func (in tokenIn) path() string    <span class="cov0" title="0">{ return "/v1/auth/token" }</span>
+func (in tokenIn) out() (_ Tokens) <span class="cov0" title="0">{ return }</span>
+
+type Tokens struct {
+        RefreshToken          string      `json:"refreshToken"`
+        RefreshTokenExpiresIn *DateTimeTZ `json:"refreshTokenExpiresIn,omitempty"`
+        Token                 string      `json:"token"`
+        TokenExpireIn         DateTimeTZ  `json:"tokenExpireIn"`
+}
+
+type ReceiptIn struct {
+        DateFrom *Date   `json:"dateFrom"`
+        DateTo   *Date   `json:"dateTo"`
+        Inn      *string `json:"inn"`
+        KktOwner string  `json:"kktOwner"`
+        Limit    int     `json:"limit"`
+        Offset   int     `json:"offset"`
+        OrderBy  string  `json:"orderBy"`
+}
+
+func (in ReceiptIn) auth() bool          <span class="cov0" title="0">{ return true }</span>
+func (in ReceiptIn) path() string        <span class="cov0" title="0">{ return "/v1/receipt" }</span>
+func (in ReceiptIn) out() (_ ReceiptOut) <span class="cov0" title="0">{ return }</span>
+
+type Brand struct {
+        Description string  `json:"description"`
+        Id          int64   `json:"id"`
+        Image       *string `json:"image"`
+        Name        string  `json:"name"`
+}
+
+type Receipt struct {
+        BrandId              *int64   `json:"brandId"`
+        Buyer                string   `json:"buyer"`
+        BuyerType            string   `json:"buyerType"`
+        CreatedDate          DateTime `json:"createdDate"`
+        FiscalDocumentNumber string   `json:"fiscalDocumentNumber"`
+        FiscalDriveNumber    string   `json:"fiscalDriveNumber"`
+        Key                  string   `json:"key"`
+        KktOwner             string   `json:"kktOwner"`
+        KktOwnerInn          string   `json:"kktOwnerInn"`
+        ReceiveDate          DateTime `json:"receiveDate"`
+        TotalSum             string   `json:"totalSum"`
+}
+
+type ReceiptOut struct {
+        Brands   []Brand   `json:"brands"`
+        Receipts []Receipt `json:"receipts"`
+        HasMore  bool      `json:"hasMore"`
+}
+
+type FiscalDataIn struct {
+        Key string `json:"key"`
+}
+
+func (in FiscalDataIn) auth() bool             <span class="cov0" title="0">{ return true }</span>
+func (in FiscalDataIn) path() string           <span class="cov0" title="0">{ return "/v1/receipt/fiscal_data" }</span>
+func (in FiscalDataIn) out() (_ FiscalDataOut) <span class="cov0" title="0">{ return }</span>
+
+type ProviderData struct {
+        ProviderPhone []string `json:"providerPhone"`
+        ProviderName  string   `json:"providerName"`
+}
+
+type FiscalDataItem struct {
+        Name         string        `json:"name"`
+        Nds          int           `json:"nds"`
+        PaymentType  int           `json:"paymentType"`
+        Price        float64       `json:"price"`
+        ProductType  int           `json:"productType"`
+        ProviderData *ProviderData `json:"providerData"`
+        ProviderInn  *string       `json:"providerInn"`
+        Quantity     float64       `json:"quantity"`
+        Sum          float64       `json:"sum"`
+}
+
+type FiscalDataOut struct {
+        BuyerAddress            string           `json:"buyerAddress"`
+        CashTotalSum            float64          `json:"cashTotalSum"`
+        CreditSum               float64          `json:"creditSum"`
+        DateTime                DateTime         `json:"dateTime"`
+        EcashTotalSum           float64          `json:"ecashTotalSum"`
+        FiscalDocumentFormatVer string           `json:"fiscalDocumentFormatVer"`
+        FiscalDocumentNumber    int64            `json:"fiscalDocumentNumber"`
+        FiscalDriveNumber       string           `json:"fiscalDriveNumber"`
+        FiscalSign              string           `json:"fiscalSign"`
+        InternetSign            *int             `json:"internetSign"`
+        Items                   []FiscalDataItem `json:"items"`
+        KktRegId                string           `json:"kktRegId"`
+        MachineNumber           *string          `json:"machineNumber"`
+        Nds10                   *float64         `json:"nds10"`
+        Nds18                   *float64         `json:"nds18"`
+        OperationType           int              `json:"operationType"`
+        Operator                *string          `json:"operator"`
+        PrepaidSum              float64          `json:"prepaidSum"`
+        ProvisionSum            float64          `json:"provisionSum"`
+        RequestNumber           int64            `json:"requestNumber"`
+        RetailPlace             *string          `json:"retailPlace"`
+        RetailPlaceAddress      *string          `json:"retailPlaceAddress"`
+        ShiftNumber             int64            `json:"shiftNumber"`
+        TaxationType            int              `json:"taxationType"`
+        TotalSum                float64          `json:"totalSum"`
+        User                    *string          `json:"user"`
+        UserInn                 string           `json:"userInn"`
+}
+</pre>
+		
+		<pre class="file" id="file3" style="display: none">package main
+
+import (
+        "bufio"
+        "context"
+        "encoding/json"
+        "fmt"
+        "os"
+        "path/filepath"
+        "strings"
+
+        "github.com/caarlos0/env"
+        "github.com/jfk9w-go/based"
+        "github.com/jfk9w-go/rucaptcha-api"
+        "github.com/pkg/errors"
+
+        "github.com/jfk9w-go/lkdr-api"
+)
+
+type jsonTokenStorage struct {
+        path string
+}
+
+func (s jsonTokenStorage) LoadTokens(ctx context.Context, phone string) (*lkdr.Tokens, error) <span class="cov0" title="0">{
+        file, err := s.open(os.O_RDONLY)
+        if err != nil </span><span class="cov0" title="0">{
+                if errors.Is(err, os.ErrNotExist) </span><span class="cov0" title="0">{
+                        return nil, nil
+                }</span>
+
+                <span class="cov0" title="0">return nil, err</span>
+        }
+
+        <span class="cov0" title="0">defer file.Close()
+        contents := make(map[string]lkdr.Tokens)
+        if err := json.NewDecoder(file).Decode(&amp;contents); err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "decode json")
+        }</span>
+
+        <span class="cov0" title="0">if tokens, ok := contents[phone]; ok </span><span class="cov0" title="0">{
+                return &amp;tokens, nil
+        }</span>
+
+        <span class="cov0" title="0">return nil, nil</span>
+}
+
+func (s jsonTokenStorage) UpdateTokens(ctx context.Context, phone string, tokens *lkdr.Tokens) error <span class="cov0" title="0">{
+        file, err := s.open(os.O_RDWR | os.O_CREATE)
+        if err != nil </span><span class="cov0" title="0">{
+                return err
+        }</span>
+
+        <span class="cov0" title="0">stat, err := file.Stat()
+        if err != nil </span><span class="cov0" title="0">{
+                return errors.Wrap(err, "stat")
+        }</span>
+
+        <span class="cov0" title="0">contents := make(map[string]lkdr.Tokens)
+        if stat.Size() &gt; 0 </span><span class="cov0" title="0">{
+                if err := json.NewDecoder(file).Decode(&amp;contents); err != nil </span><span class="cov0" title="0">{
+                        return errors.Wrap(err, "decode json")
+                }</span>
+        }
+
+        <span class="cov0" title="0">if tokens != nil </span><span class="cov0" title="0">{
+                contents[phone] = *tokens
+        }</span> else<span class="cov0" title="0"> {
+                delete(contents, phone)
+        }</span>
+
+        <span class="cov0" title="0">if err := file.Truncate(0); err != nil </span><span class="cov0" title="0">{
+                return errors.Wrap(err, "truncate file")
+        }</span>
+
+        <span class="cov0" title="0">if _, err := file.Seek(0, 0); err != nil </span><span class="cov0" title="0">{
+                return errors.Wrap(err, "seek to the start of file")
+        }</span>
+
+        <span class="cov0" title="0">if err := json.NewEncoder(file).Encode(&amp;contents); err != nil </span><span class="cov0" title="0">{
+                return errors.Wrap(err, "encode json")
+        }</span>
+
+        <span class="cov0" title="0">return nil</span>
+}
+
+func (s jsonTokenStorage) open(flag int) (*os.File, error) <span class="cov0" title="0">{
+        if err := os.MkdirAll(filepath.Dir(s.path), os.ModeDir); err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "create parent directory")
+        }</span>
+
+        <span class="cov0" title="0">file, err := os.OpenFile(s.path, flag, 0644)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, errors.Wrap(err, "open file")
+        }</span>
+
+        <span class="cov0" title="0">return file, nil</span>
+}
+
+type authorizer struct {
+        rucaptchaClient *rucaptcha.Client
+}
+
+func (a *authorizer) GetCaptchaToken(ctx context.Context, userAgent, siteKey, pageURL string) (string, error) <span class="cov0" title="0">{
+        solved, err := a.rucaptchaClient.Solve(ctx, &amp;rucaptcha.YandexSmartCaptchaIn{
+                UserAgent: userAgent,
+                SiteKey:   siteKey,
+                PageURL:   pageURL,
+        })
+
+        if err != nil </span><span class="cov0" title="0">{
+                return "", err
+        }</span>
+
+        <span class="cov0" title="0">return solved.Answer, nil</span>
+}
+
+func (a *authorizer) GetConfirmationCode(ctx context.Context, phone string) (string, error) <span class="cov0" title="0">{
+        reader := bufio.NewReader(os.Stdin)
+        fmt.Printf("Enter confirmation code for %s: ", phone)
+        text, err := reader.ReadString('\n')
+        if err != nil </span><span class="cov0" title="0">{
+                return "", errors.Wrap(err, "read line from stdin")
+        }</span>
+
+        <span class="cov0" title="0">return strings.Trim(text, " \n\t\v"), nil</span>
+}
+
+func main() <span class="cov0" title="0">{
+        var config struct {
+                RucaptchaKey string `env:"RUCAPTCHA_KEY,required"`
+                Phone        string `env:"LKDR_PHONE,required"`
+                TokensFile   string `env:"LKDR_TOKENS_FILE,required"`
+                DeviceID     string `env:"LKDR_DEVICE_ID,required"`
+                UserAgent    string `env:"LKDR_USER_AGENT,required"`
+        }
+
+        if err := env.Parse(&amp;config); err != nil </span><span class="cov0" title="0">{
+                panic(err)</span>
+        }
+
+        <span class="cov0" title="0">ctx, cancel := context.WithCancel(context.Background())
+        defer cancel()
+
+        client, err := lkdr.NewClient(lkdr.ClientParams{
+                Phone:     config.Phone,
+                Clock:     based.StandardClock,
+                DeviceID:  config.DeviceID,
+                UserAgent: config.UserAgent,
+                TokenStorage: jsonTokenStorage{
+                        path: config.TokensFile,
+                },
+        })
+
+        if err != nil </span><span class="cov0" title="0">{
+                panic(err)</span>
+        }
+
+        <span class="cov0" title="0">rucaptchaClient, err := rucaptcha.NewClient(rucaptcha.ClientParams{
+                Config: rucaptcha.Config{
+                        Key: config.RucaptchaKey,
+                },
+        })
+
+        if err != nil </span><span class="cov0" title="0">{
+                panic(err)</span>
+        }
+
+        <span class="cov0" title="0">ctx = lkdr.WithAuthorizer(ctx, &amp;authorizer{rucaptchaClient: rucaptchaClient})
+
+        receipts, err := client.Receipt(ctx, &amp;lkdr.ReceiptIn{
+                Limit:   1,
+                Offset:  0,
+                OrderBy: "RECEIVE_DATE:DESC",
+        })
+
+        if err != nil </span><span class="cov0" title="0">{
+                panic(err)</span>
+        }
+
+        <span class="cov0" title="0">fmt.Printf("Last receipt key: %s\n", receipts.Receipts[0].Key)
+
+        fiscalData, err := client.FiscalData(ctx, &amp;lkdr.FiscalDataIn{
+                Key: receipts.Receipts[0].Key,
+        })
+
+        if err != nil </span><span class="cov0" title="0">{
+                panic(err)</span>
+        }
+
+        <span class="cov0" title="0">fmt.Printf("First item in last receipt: %s\n", fiscalData.Items[0].Name)</span>
+}
+</pre>
 		
 		</div>
 	</body>
