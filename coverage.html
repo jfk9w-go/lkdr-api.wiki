@@ -105,7 +105,6 @@ import (
         "net/http"
         "time"
 
-        "github.com/AlekSi/pointer"
         "github.com/jfk9w-go/based"
         "github.com/pkg/errors"
 )
@@ -172,11 +171,11 @@ type Client struct {
 }
 
 func (c *Client) Receipt(ctx context.Context, in *ReceiptIn) (*ReceiptOut, error) <span class="cov0" title="0">{
-        return execute[ReceiptOut](ctx, c, in)
+        return execute(ctx, c, in)
 }</span>
 
 func (c *Client) FiscalData(ctx context.Context, in *FiscalDataIn) (*FiscalDataOut, error) <span class="cov0" title="0">{
-        return execute[FiscalDataOut](ctx, c, in)
+        return execute(ctx, c, in)
 }</span>
 
 func (c *Client) ensureToken(ctx context.Context) (string, error) <span class="cov0" title="0">{
@@ -187,8 +186,7 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) <span class="c
 
         <span class="cov0" title="0">now := c.clock.Now()
         updateToken := true
-        if tokens == nil || tokens.RefreshTokenExpiresIn != nil &amp;&amp;
-                pointer.Get[DateTimeTZ](tokens.RefreshTokenExpiresIn).Time().Before(now.Add(expireTokenOffset)) </span><span class="cov0" title="0">{
+        if tokens == nil || tokens.RefreshTokenExpiresIn != nil &amp;&amp; tokens.RefreshTokenExpiresIn.Time().Before(now.Add(expireTokenOffset)) </span><span class="cov0" title="0">{
                 tokens, err = c.authorize(ctx)
                 if err != nil </span><span class="cov0" title="0">{
                         return "", errors.Wrap(err, "authorize")
@@ -228,7 +226,7 @@ func (c *Client) authorize(ctx context.Context) (*Tokens, error) <span class="co
                 CaptchaToken: captchaToken,
         }
 
-        startOut, err := execute[startOut](ctx, c, startIn)
+        startOut, err := execute(ctx, c, startIn)
         if err != nil </span><span class="cov0" title="0">{
                 var clientErr Error
                 if !errors.As(err, &amp;clientErr) || clientErr.Code != SmsVerificationNotExpired </span><span class="cov0" title="0">{
@@ -248,7 +246,7 @@ func (c *Client) authorize(ctx context.Context) (*Tokens, error) <span class="co
                 Code:           code,
         }
 
-        tokens, err := execute[Tokens](ctx, c, verifyIn)
+        tokens, err := execute(ctx, c, verifyIn)
         if err != nil </span><span class="cov0" title="0">{
                 return nil, errors.Wrap(err, "verify code")
         }</span>
@@ -489,6 +487,7 @@ type ErrorCode string
 const (
         SmsVerificationNotExpired ErrorCode = "registration.sms.verification.not.expired"
         BlockedCaptcha            ErrorCode = "blocked.captcha"
+        ReceiptFiscalDataNotFound ErrorCode = "receipt.fiscaldata.not.found.dr"
 )
 
 type Error struct {
@@ -508,6 +507,15 @@ func (e Error) Error() string <span class="cov0" title="0">{
         }</span>
 
         <span class="cov0" title="0">return b.String()</span>
+}
+
+func IsDataNotFound(err error) bool <span class="cov0" title="0">{
+        var e Error
+        if errors.Is(err, &amp;e); e.Code == ReceiptFiscalDataNotFound </span><span class="cov0" title="0">{
+                return true
+        }</span>
+
+        <span class="cov0" title="0">return false</span>
 }
 
 type metaDetails struct {
