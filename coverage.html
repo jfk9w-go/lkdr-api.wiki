@@ -511,7 +511,7 @@ func (e Error) Error() string <span class="cov0" title="0">{
 
 func IsDataNotFound(err error) bool <span class="cov0" title="0">{
         var e Error
-        if errors.Is(err, &amp;e); e.Code == ReceiptFiscalDataNotFound </span><span class="cov0" title="0">{
+        if errors.As(err, &amp;e); e.Code == ReceiptFiscalDataNotFound </span><span class="cov0" title="0">{
                 return true
         }</span>
 
